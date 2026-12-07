@@ -1,6 +1,6 @@
 # 🎧 SkipStream: real-time music listening analytics
 
-**Live dashboard:** https://skipstream-sneha.streamlit.app
+**Live dashboard:** https://skipstream-sneha3.streamlit.app
 
 A real-time streaming pipeline for a music-streaming app. Listening events flow through **Apache Kafka**, are stored in **PostgreSQL**, and a stream-processing consumer detects **genre skip-rate spikes** within about a minute. A **Streamlit** dashboard shows everything live.
 
