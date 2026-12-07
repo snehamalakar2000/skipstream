@@ -1,0 +1,6 @@
+.env
+.streamlit/secrets.toml
+skipstream-env/
+__pycache__/
+*.pyc
+.DS_Store
