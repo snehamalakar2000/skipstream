@@ -34,6 +34,96 @@ def bar(df, x, y, title):
             .properties(height=220))
 
 
+def auc(actual, predicted):
+    """AUC = chance a random skip got a higher predicted score than a random non-skip.
+    0.5 = guessing, 1.0 = perfect."""
+    actual = pd.Series(actual).reset_index(drop=True)
+    ranks = pd.Series(predicted).reset_index(drop=True).rank()
+    n_skip = int(actual.sum())
+    n_keep = len(actual) - n_skip
+    return (ranks[actual == 1].sum() - n_skip * (n_skip + 1) / 2) / (n_skip * n_keep)
+
+
+def prediction_section():
+    st.subheader("🔮 Skip prediction: can we guess a skip before it happens?")
+    st.caption("For each new play, a model predicts the chance of a skip from the listener's earlier "
+               "behavior in the stream. It is compared with a baseline that only knows the context "
+               "(source, device, genre, position in session).")
+    try:
+        preds = q("""SELECT event_ts, actual_skipped::int AS actual, p_skip_full, p_skip_baseline
+                     FROM skip_predictions WHERE event_ts > now() - interval '15 minutes'""")
+        training = q("SELECT * FROM model_training ORDER BY trained_at DESC LIMIT 1")
+    except Exception:
+        preds, training = pd.DataFrame(), pd.DataFrame()
+    if len(preds) < 50 or preds["actual"].nunique() < 2:
+        st.info("Waiting for predictions. The model trains once 1,000 events are stored, "
+                "then scores every new event.")
+        return
+
+    auc_full = auc(preds["actual"], preds["p_skip_full"])
+    auc_base = auc(preds["actual"], preds["p_skip_baseline"])
+    accuracy = ((preds["p_skip_full"] >= 0.5).astype(int) == preds["actual"]).mean()
+    naive = 1 - preds["actual"].mean()   # accuracy of always guessing "no skip"
+
+    c = st.columns(4)
+    c[0].metric("AUC with listener history", f"{auc_full:.3f}", f"{auc_full - auc_base:+.3f} vs. baseline",
+                help="How well the model ranks skips above non-skips. 0.5 = guessing, 1.0 = perfect.")
+    c[1].metric("AUC baseline (no history)", f"{auc_base:.3f}")
+    c[2].metric("Accuracy", f"{accuracy:.1%}", f"{(accuracy - naive) * 100:+.1f} pts vs. always 'no skip'")
+    c[3].metric("Plays scored (15 min)", f"{len(preds):,}")
+
+    left, right = st.columns(2)
+
+    # Calibration: group predictions into 10% buckets and compare with what really happened
+    preds["bucket"] = (preds["p_skip_full"] * 10).clip(upper=9.999).astype(int)
+    cal = (preds.groupby("bucket")
+           .agg(predicted=("p_skip_full", "mean"), actual=("actual", "mean"), plays=("actual", "size"))
+           .reset_index())
+    cal = cal[cal["plays"] >= 10]
+    diagonal = alt.Chart(pd.DataFrame({"x": [0, 1], "y": [0, 1]})).mark_line(
+        color="#9aa0a6", strokeDash=[4, 4]).encode(x="x:Q", y="y:Q")
+    points = alt.Chart(cal).mark_line(color=ACCENT, strokeWidth=2, point=alt.OverlayMarkDef(size=60, color=ACCENT)).encode(
+        x=alt.X("predicted:Q", title="predicted chance of skip", scale=alt.Scale(domain=[0, 1]),
+                axis=alt.Axis(format=".0%")),
+        y=alt.Y("actual:Q", title="actual skip rate", scale=alt.Scale(domain=[0, 1]),
+                axis=alt.Axis(format=".0%")),
+        tooltip=[alt.Tooltip("predicted:Q", format=".0%"), alt.Tooltip("actual:Q", format=".0%"), "plays"])
+    left.altair_chart((diagonal + points).properties(
+        title="Calibration: when the model says X%, do about X% skip? (dashed = perfect)", height=260),
+        width="stretch")
+
+    # AUC per minute for both models
+    preds["minute"] = pd.to_datetime(preds["event_ts"], utc=True).dt.floor("min")
+    per_minute = []
+    for minute, g in preds.groupby("minute"):
+        if len(g) >= 30 and g["actual"].nunique() == 2:
+            per_minute.append({"minute": minute, "model": "with listener history",
+                               "AUC": auc(g["actual"], g["p_skip_full"])})
+            per_minute.append({"minute": minute, "model": "baseline (no history)",
+                               "AUC": auc(g["actual"], g["p_skip_baseline"])})
+    if per_minute:
+        pm = pd.DataFrame(per_minute)
+        pm["minute"] = pm["minute"].dt.tz_convert("US/Eastern").dt.tz_localize(None)
+        right.altair_chart(
+            alt.Chart(pm, title="AUC per minute (higher = better)")
+            .mark_line(strokeWidth=2, point=True)
+            .encode(x=alt.X("minute:T", title=None, axis=alt.Axis(format="%H:%M")),
+                    y=alt.Y("AUC:Q", scale=alt.Scale(domain=[0.5, 1])),
+                    color=alt.Color("model:N", title=None, legend=alt.Legend(orient="bottom"),
+                                    scale=alt.Scale(domain=["with listener history", "baseline (no history)"],
+                                                    range=[ACCENT, "#9aa0a6"])),
+                    tooltip=[alt.Tooltip("minute:T", format="%H:%M"), "model",
+                             alt.Tooltip("AUC:Q", format=".3f")])
+            .properties(height=260),
+            width="stretch")
+
+    if len(training):
+        t = training.iloc[0]
+        st.caption(f"Model retrains every 5 minutes. Last training: {int(t['train_rows']):,} events, "
+                   f"holdout AUC {t['holdout_auc_full']:.3f} with history vs "
+                   f"{t['holdout_auc_baseline']:.3f} baseline.")
+
+
 st.title("🎧 SkipStream")
 st.caption("Live music-listening events → Kafka → Postgres → this page. "
            "Which genres are losing listeners right now?")
@@ -148,6 +238,9 @@ def live():
     if len(dev):
         right.altair_chart(bar(dev, "skip_rate", "device", "Skip rate by device"),
                            width="stretch")
+
+    # ---------- additional functionality: skip prediction ----------
+    prediction_section()
 
     # ---------- tables ----------
     left, right = st.columns(2)

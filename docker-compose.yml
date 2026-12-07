@@ -66,3 +66,14 @@ services:
     environment:
       KAFKA_BOOTSTRAP: kafka:9092
       DATABASE_URL: ${DATABASE_URL:-postgresql://skipstream:skipstream@postgres:5432/skipstream}
+
+  predictor:
+    build: .
+    command: python -u consumer_prediction.py
+    restart: unless-stopped
+    depends_on:
+      kafka: { condition: service_healthy }
+      postgres: { condition: service_healthy }
+    environment:
+      KAFKA_BOOTSTRAP: kafka:9092
+      DATABASE_URL: ${DATABASE_URL:-postgresql://skipstream:skipstream@postgres:5432/skipstream}

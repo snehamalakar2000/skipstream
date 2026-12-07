@@ -62,12 +62,15 @@ flowchart LR
     S --> T1[(listening_events<br/>one row per event)]
     A --> T2[(genre_minute_stats<br/>per-minute totals)]
     A --> T3[(skip_alerts<br/>skip-spike alerts)]
+    K -->|group: skipstream-predictions| M[consumer_prediction.py<br/>skip-prediction model]
+    M --> T4[(skip_predictions<br/>predicted vs actual)]
     T1 --> D[Streamlit dashboard<br/>auto-refresh every 5 s]
     T2 --> D
     T3 --> D
+    T4 --> D
 ```
 
-- Kafka, the producer and both consumers run in Docker on my laptop (`docker-compose.yml`).
+- Kafka, the producer and the consumers run in Docker on my laptop (`docker-compose.yml`).
 - The database is a cloud **PostgreSQL** (Neon), so the deployed dashboard on Streamlit Community Cloud can read the same data the consumers write.
 
 ## Kafka
@@ -77,6 +80,7 @@ flowchart LR
 - **Two consumer groups**, each with its own bookmark (offset), so both receive every event independently:
   - `skipstream-storage` saves raw events
   - `skipstream-analytics` computes the derived results
+  - `skipstream-predictions` scores every new event with the skip-prediction model
 
 Both consumers commit offsets **only after** the database write succeeds, so a crash never loses events.
 
@@ -103,6 +107,38 @@ The **baseline** is the genre's skip rate over the previous ~10 minutes, leaving
 z = (skip rate this minute − baseline) / √( baseline × (1 − baseline) / plays )
 ```
 
+## Additional functionality: skip prediction (sequential modeling)
+
+**Question:** when a song starts, can we predict whether this listener will skip it, using what they did earlier in the stream?
+
+`consumer_prediction.py` is a third consumer (group `skipstream-predictions`). For every new event it:
+
+1. Builds features from the listener's history **before** seeing this event's outcome
+2. Predicts the chance of a skip with two logistic-regression models
+3. Saves both predictions and the actual outcome to `skip_predictions`
+4. Adds the outcome to the listener's history for their next play
+
+| Model | Features |
+|---|---|
+| **Baseline** | Context only: source, device, genre, position in session |
+| **With listener history** | Context + skipped the previous track? + skips so far this session + the user's past skip rate + the user's past skip rate on this genre |
+
+**Why this is sequential:** the history features come from the order of each listener's events. That's why the Kafka key is `user_id`: one listener's events stay in order, so "what they did just before" is always correct.
+
+**Training:** every 5 minutes both models retrain on the newest 20,000 stored events. History features in training are computed only from **earlier** events (SQL window functions over each session, cumulative counts per user), so the model never sees the answer. Past skip rates are smoothed toward the overall rate so a new listener with 1 play doesn't get a 0% or 100% rate.
+
+**Evaluation:** a time-based holdout at training (older 80% → newest 20%), then live scoring of every new event against what actually happened. The dashboard shows live AUC for both models, accuracy vs. always guessing "no skip", a calibration chart and AUC per minute.
+
+**Results** (offline test on 30,000 simulated events, trained on the first 20,000 and scored on the next 10,000 as a stream):
+
+| | AUC | Accuracy |
+|---|---|---|
+| Always guess "no skip" | 0.500 | 56.9% |
+| Baseline (context only) | 0.695 | 65.0% |
+| **With listener history** | **0.778** | **71.1%** |
+
+The strongest learned effects match how the data behaves: the listener's past skip rate on the genre, radio (+) vs. search (−), and skipping the previous track (+).
+
 ## Dashboard
 
 Auto-refreshes every 5 seconds:
@@ -110,6 +146,7 @@ Auto-refreshes every 5 seconds:
 - **Alert banner**: shows any skip spike from the last 2 minutes
 - **Summary numbers**: total events, plays, active listeners, skip rate (with change vs. the previous 5 minutes), average minutes per play, share of skips in the first 30 seconds
 - **Charts**: skip-rate heatmap by genre and minute (from the derived table), events per 10 seconds, seconds listened before skipping, skip rate by source, skip rate by device
+- **Skip prediction**: live AUC (with history vs. baseline), accuracy vs. always "no skip", calibration chart, AUC per minute
 - **Tables**: alert log and latest events
 
 ## Outcome
@@ -128,10 +165,10 @@ Auto-refreshes every 5 seconds:
 # 1. (Optional) use a cloud database: copy the template and fill in DATABASE_URL
 cp .env.example .env
 
-# 2. Start Kafka, Postgres, the producer and both consumers (one command)
+# 2. Start Kafka, Postgres, the producer and all three consumers (one command)
 docker compose up -d --build
 
-# 3. Check that all 5 services are running
+# 3. Check that all 6 services are running
 docker compose ps
 
 # 4. Run the dashboard locally
@@ -161,6 +198,7 @@ Secrets (`.env`, `.streamlit/secrets.toml`) are never committed; see `.env.examp
 | `producer.py` | Sends events to Kafka with `user_id` as the key |
 | `consumer_storage.py` | Saves every event to `listening_events` |
 | `consumer_processing.py` | Per-minute genre stats and skip-spike alerts |
+| `consumer_prediction.py` | Skip-prediction model: trains, scores every new event, saves predicted vs. actual |
 | `streamlit_app.py` | Streamlit dashboard |
 | `docker-compose.yml` | Kafka, Postgres, producer and consumers |
 | `Dockerfile`, `requirements-pipeline.txt` | Image for the pipeline scripts |
@@ -169,5 +207,6 @@ Secrets (`.env`, `.streamlit/secrets.toml`) are never committed; see `.env.examp
 ## Limitations and next steps
 
 - **Synthetic data:** the effects are hand-set assumptions, chosen to be directionally realistic. With real listening data, I would estimate them instead.
-- **Skip prediction:** the sequential structure (skips depend on the previous skip) makes this a natural next step: predict the probability that a user skips their next track.
+- **Skip prediction model:** the synthetic data has patterns I planted, so the model recovers them by design. With real data, I'd add features such as time of day and track similarity, and try a sequence model.
+- **Generator restarts:** each producer restart creates users with new tastes under the same IDs, so user history from before a restart is stale until the model retrains.
 - **Exactly-once counting:** if the processing consumer crashes after writing to the database but before committing its offset, a batch could be counted twice in `genre_minute_stats`. Kafka transactions or storing offsets in the database would fix this.
