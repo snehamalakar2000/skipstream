@@ -19,10 +19,28 @@ def get_engine():
     url = url.replace("postgres://", "postgresql://", 1).replace("postgresql://", "postgresql+psycopg2://", 1)
     return create_engine(url, pool_pre_ping=True)
 
+# "Now" for every query. While events are flowing it is the real now(); when the
+# pipeline is stopped it becomes the time of the last stored event, so the page
+# shows the last recorded window (a snapshot) instead of empty charts.
+REF = {"sql": "now()", "ts": None, "live": True}
+
+
 def q(sql):
     """Run a SQL query and return the result as a pandas table."""
     with get_engine().connect() as conn:
-        return pd.read_sql(text(sql), conn)
+        return pd.read_sql(text(sql.replace("now()", REF["sql"])), conn)
+
+
+def set_reference_time():
+    REF["sql"] = "now()"
+    latest = q("SELECT max(event_ts) AS latest, now() AS db_now FROM listening_events").iloc[0]
+    if pd.isna(latest["latest"]):
+        return
+    latest_ts = pd.Timestamp(latest["latest"])
+    REF["live"] = (pd.Timestamp(latest["db_now"]) - latest_ts) < pd.Timedelta(minutes=2)
+    REF["ts"] = latest_ts if not REF["live"] else pd.Timestamp(latest["db_now"])
+    if not REF["live"]:
+        REF["sql"] = f"TIMESTAMPTZ '{latest_ts.isoformat()}'"
 
 
 def bar(df, x, y, title):
@@ -131,6 +149,17 @@ st.caption("Live music-listening events → Kafka → Postgres → this page. "
 
 @st.fragment(run_every=REFRESH)   # re-run this whole section every 5 seconds
 def live():
+    # ---------- live or snapshot? ----------
+    try:
+        set_reference_time()
+    except Exception as e:
+        st.error(f"Can't reach the database: {e}")
+        return
+    if not REF["live"] and REF["ts"] is not None:
+        shown = REF["ts"].tz_convert("US/Eastern").strftime("%b %d, %I:%M %p ET")
+        st.info(f"⏸️ The pipeline is paused. Showing a snapshot of the last recorded data "
+                f"(up to {shown}). A demo video of it running live is linked in the README.")
+
     # ---------- summary numbers ----------
     try:
         k = q("""
@@ -154,7 +183,7 @@ def live():
     alerts = q("""SELECT window_start, genre, plays, skip_rate, baseline_rate, z_score, message
                   FROM skip_alerts WHERE window_start > now() - interval '30 minutes'
                   ORDER BY window_start DESC""")
-    recent = alerts[alerts["window_start"] > pd.Timestamp.now(tz="UTC") - pd.Timedelta(minutes=2)]
+    recent = alerts[alerts["window_start"] > REF["ts"] - pd.Timedelta(minutes=2)] if REF["ts"] is not None else alerts.iloc[0:0]
     if len(recent):
         for msg in recent["message"].unique():
             st.error(f"**Skip spike detected:** {msg}", icon="🚨")
