@@ -129,13 +129,17 @@ z = (skip rate this minute − baseline) / √( baseline × (1 − baseline) / p
 
 **Evaluation:** a time-based holdout at training (older 80% → newest 20%), then live scoring of every new event against what actually happened. The dashboard shows live AUC for both models, accuracy vs. always guessing "no skip", a calibration chart and AUC per minute.
 
-**Results** (offline test on 30,000 simulated events, trained on the first 20,000 and scored on the next 10,000 as a stream):
+**Results** (live, 3,572 plays scored over 15 minutes on Dec 7, 2026):
 
 | | AUC | Accuracy |
 |---|---|---|
-| Always guess "no skip" | 0.500 | 56.9% |
-| Baseline (context only) | 0.695 | 65.0% |
-| **With listener history** | **0.778** | **71.1%** |
+| Always guess "no skip" | 0.500 | 55.3% |
+| Baseline (context only) | 0.704 | n/a |
+| **With listener history** | **0.762** | **69.2%** |
+
+- Listener history adds **+0.058 AUC** over the baseline, and the model beats the baseline in **every minute**.
+- **Calibration** is close to perfect: when the model predicts a 70% chance of a skip, about 70% of those plays are skipped.
+- Holdout AUC at training time (0.750 vs. 0.697) matches the live result, so the model is not overfitting.
 
 The strongest learned effects match how the data behaves: the listener's past skip rate on the genre, radio (+) vs. search (−), and skipping the previous track (+).
 
