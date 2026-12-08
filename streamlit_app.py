@@ -158,7 +158,7 @@ def live():
     if not REF["live"] and REF["ts"] is not None:
         shown = REF["ts"].tz_convert("US/Eastern").strftime("%b %d, %I:%M %p ET")
         st.info(f"⏸️ The pipeline is paused. Showing a snapshot of the last recorded data "
-                f"(up to {shown}). A demo video of it running live is linked in the README.")
+                f"(up to {shown}). It updates live while the pipeline is running.")
 
     # ---------- summary numbers ----------
     try:
