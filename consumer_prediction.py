@@ -99,7 +99,7 @@ def train(df):
     Returns the two models, their holdout AUCs, and the history to continue from.
     """
     df = df.sort_values("event_ts").reset_index(drop=True)
-    overall_rate = df["skipped"].mean()
+    overall_rate = float(df["skipped"].mean())
 
     # User's skip rate from their EARLIER plays only (no peeking at the answer),
     # pulled toward the overall rate when they have few plays.
@@ -193,7 +193,7 @@ def main():
                 trained_at = datetime.now(timezone.utc)
                 with conn, conn.cursor() as cur:
                     cur.execute("INSERT INTO model_training VALUES (%s, %s, %s, %s)",
-                                (trained_at, len(df), auc["full"], auc["baseline"]))
+                                (trained_at, len(df), float(auc["full"]), float(auc["baseline"])))
                 print(f"[model] trained on {len(df)} events | holdout AUC "
                       f"full={auc['full']:.3f} baseline={auc['baseline']:.3f}")
             else:
