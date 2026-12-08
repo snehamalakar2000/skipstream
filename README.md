@@ -125,7 +125,7 @@ z = (skip rate this minute − baseline) / √( baseline × (1 − baseline) / p
 
 **Why this is sequential:** the history features come from the order of each listener's events. That's why the Kafka key is `user_id`: one listener's events stay in order, so "what they did just before" is always correct.
 
-**Training:** every 5 minutes both models retrain on the newest 20,000 stored events. History features in training are computed only from **earlier** events (SQL window functions over each session, cumulative counts per user), so the model never sees the answer. Past skip rates are smoothed toward the overall rate so a new listener with 1 play doesn't get a 0% or 100% rate.
+**Training:** every 5 minutes both models retrain on the newest 6,000 stored events (~25 minutes). History features in training are computed only from **earlier** events (SQL window functions over each session, cumulative counts per user), so the model never sees the answer. Past skip rates are smoothed toward the overall rate so a new listener with 1 play doesn't get a 0% or 100% rate.
 
 **Evaluation:** a time-based holdout at training (older 80% → newest 20%), then live scoring of every new event against what actually happened. The dashboard shows live AUC for both models, accuracy vs. always guessing "no skip", a calibration chart and AUC per minute.
 
@@ -208,5 +208,5 @@ Secrets (`.env`, `.streamlit/secrets.toml`) are never committed; see `.env.examp
 
 - **Synthetic data:** the effects are hand-set assumptions, chosen to be directionally realistic. With real listening data, I would estimate them instead.
 - **Skip prediction model:** the synthetic data has patterns I planted, so the model recovers them by design. With real data, I'd add features such as time of day and track similarity, and try a sequence model.
-- **Generator restarts:** each producer restart creates users with new tastes under the same IDs, so user history from before a restart is stale until the model retrains.
+- **Generator restarts:** users and tracks are created from a fixed random seed, so a restarted producer has the same listeners with the same tastes.
 - **Exactly-once counting:** if the processing consumer crashes after writing to the database but before committing its offset, a batch could be counted twice in `genre_minute_stats`. Kafka transactions or storing offsets in the database would fix this.

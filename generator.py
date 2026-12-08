@@ -42,9 +42,11 @@ def make_track(i):
     }
 
 
+random.seed(42)   # same users and tracks every time the producer restarts
 USERS = [make_user(i) for i in range(400)]
 TRACKS = [make_track(i) for i in range(3000)]
 TRACKS_BY_GENRE = {g: [t for t in TRACKS if t["genre"] == g] for g in GENRES}
+random.seed()     # back to fresh randomness for the listening itself
 
 SOURCE_EFFECT = {"search": -1.1, "album": -0.6, "playlist": 0.0, "algorithmic_mix": 0.2, "radio": 0.45}
 DEVICE_EFFECT = {"mobile": 0.15, "desktop": 0.0, "smart_speaker": -0.7, "car": -0.5, "tv": -0.3}

@@ -37,7 +37,7 @@ DATABASE_URL = os.getenv("DATABASE_URL", "postgresql://skipstream:skipstream@loc
 KAFKA_BOOTSTRAP = os.getenv("KAFKA_BOOTSTRAP", "localhost:9094")
 
 RETRAIN_EVERY_S = 300    # retrain every 5 minutes
-TRAIN_ROWS = 20000       # train on the newest 20,000 stored events
+TRAIN_ROWS = 6000        # train on the newest 6,000 stored events (~25 min)
 MIN_TRAIN_ROWS = 1000    # don't train on less than this
 PRIOR_PLAYS = 20         # smoothing: a new user counts as 20 "average" plays
 PRIOR_GENRE_PLAYS = 5    # smoothing for a user's skip rate on one genre
